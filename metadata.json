@@ -1,0 +1,6 @@
+{
+  "name": "Still — Focus Timer",
+  "description": "A minimal, distraction-free focus and break timer with calm themes and tabular countdown typography.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
