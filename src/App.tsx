@@ -31,6 +31,11 @@ import {
 
 type TimerMode = 'focus' | 'break';
 
+interface ModeTimerState {
+  secondsLeft: number;
+  isUntouched: boolean;
+}
+
 const MODE_LABELS: Record<TimerMode, string> = {
   focus: 'Focus',
   break: 'Break',
@@ -47,9 +52,20 @@ function formatTime(totalSeconds: number): string {
 export default function App() {
   const [durations, setDurations] = useState<TimerDurations>(() => getSavedDurations());
   const [mode, setMode] = useState<TimerMode>('focus');
-  const [secondsLeft, setSecondsLeft] = useState<number>(() => getSavedDurations().focusMinutes * 60);
+  const [timers, setTimers] = useState<Record<TimerMode, ModeTimerState>>(() => {
+    const initial = getSavedDurations();
+    return {
+      focus: {
+        secondsLeft: initial.focusMinutes * 60,
+        isUntouched: true,
+      },
+      break: {
+        secondsLeft: initial.breakMinutes * 60,
+        isUntouched: true,
+      },
+    };
+  });
   const [isRunning, setIsRunning] = useState<boolean>(false);
-  const [isUntouched, setIsUntouched] = useState<boolean>(true);
   const [todaySessions, setTodaySessions] = useState<number>(() => getTodayFocusSessions());
   const [task, setTask] = useState(() => getSavedTask());
   const [theme, setTheme] = useState<ThemeMode>(() => getSavedTheme());
@@ -84,6 +100,9 @@ export default function App() {
     [durations]
   );
 
+  const activeTimer = timers[mode];
+  const secondsLeft = activeTimer.secondsLeft;
+  const isUntouched = activeTimer.isUntouched;
   const fullDuration = getModeDurationSeconds(mode);
   const showReset = !isUntouched || isRunning || secondsLeft !== fullDuration;
   const formattedTime = formatTime(secondsLeft);
@@ -127,18 +146,29 @@ export default function App() {
       setDurations(nextDurations);
       setIsSettingsOpen(false);
 
+      const focusChanged = nextDurations.focusMinutes !== durations.focusMinutes;
+      const breakChanged = nextDurations.breakMinutes !== durations.breakMinutes;
+
+      if (focusChanged || breakChanged) {
+        setTimers((prev) => ({
+          focus: focusChanged
+            ? {secondsLeft: nextDurations.focusMinutes * 60, isUntouched: true}
+            : prev.focus,
+          break: breakChanged
+            ? {secondsLeft: nextDurations.breakMinutes * 60, isUntouched: true}
+            : prev.break,
+        }));
+      }
+
       const activeDurationChanged =
-        (mode === 'focus' && nextDurations.focusMinutes !== durations.focusMinutes) ||
-        (mode === 'break' && nextDurations.breakMinutes !== durations.breakMinutes);
+        (mode === 'focus' && focusChanged) || (mode === 'break' && breakChanged);
 
       if (activeDurationChanged) {
         endTimeRef.current = null;
         setIsRunning(false);
-        setIsUntouched(true);
-        setSecondsLeft(getModeDurationSeconds(mode, nextDurations));
       }
     },
-    [durations.breakMinutes, durations.focusMinutes, getModeDurationSeconds, mode]
+    [durations.breakMinutes, durations.focusMinutes, mode]
   );
 
   const handleTaskTextChange = useCallback((text: string) => {
@@ -165,14 +195,31 @@ export default function App() {
 
   const handleModeChange = useCallback(
     (nextMode: TimerMode) => {
-      endTimeRef.current = null;
-      setIsRunning(false);
-      setIsUntouched(true);
+      if (nextMode === mode) {
+        return;
+      }
+
+      if (isRunning) {
+        const remaining =
+          endTimeRef.current !== null
+            ? Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000))
+            : secondsLeft;
+
+        endTimeRef.current = null;
+        setIsRunning(false);
+        setTimers((prev) => ({
+          ...prev,
+          [mode]: {
+            secondsLeft: remaining,
+            isUntouched: false,
+          },
+        }));
+      }
+
       setIsEditingMinutes(false);
       setMode(nextMode);
-      setSecondsLeft(getModeDurationSeconds(nextMode));
     },
-    [getModeDurationSeconds]
+    [isRunning, mode, secondsLeft]
   );
 
   const handleAdjustFocusMinutes = useCallback(
@@ -183,16 +230,22 @@ export default function App() {
       setIsEditingMinutes(false);
 
       const nextSeconds = Math.min(120 * 60, Math.max(60, secondsLeft + deltaMinutes * 60));
-      setSecondsLeft(nextSeconds);
+      setTimers((prev) => ({
+        ...prev,
+        focus: {
+          ...prev.focus,
+          secondsLeft: nextSeconds,
+        },
+      }));
 
-      if (secondsLeft === fullDuration) {
+      if (secondsLeft === fullDuration && isUntouched) {
         setDurations((prev) => ({
           ...prev,
           focusMinutes: clampDuration(Math.round(nextSeconds / 60), 1, 120),
         }));
       }
     },
-    [fullDuration, isRunning, mode, secondsLeft]
+    [fullDuration, isRunning, isUntouched, mode, secondsLeft]
   );
 
   const handleStartEditingMinutes = useCallback(() => {
@@ -214,8 +267,11 @@ export default function App() {
       return;
     }
     const clamped = clampDuration(parsed, 1, 120);
-    setSecondsLeft(clamped * 60);
     setDurations((prev) => ({...prev, focusMinutes: clamped}));
+    setTimers((prev) => ({
+      ...prev,
+      focus: {secondsLeft: clamped * 60, isUntouched: true},
+    }));
   }, [minuteDraft]);
 
   const handleCancelMinuteDraft = useCallback(() => {
@@ -226,17 +282,25 @@ export default function App() {
     unlockAudio();
 
     if (isRunning) {
-      if (endTimeRef.current !== null) {
-        const remaining = Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000));
-        setSecondsLeft(remaining);
-      }
+      const remaining =
+        endTimeRef.current !== null
+          ? Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000))
+          : secondsLeft;
+
       endTimeRef.current = null;
       setIsRunning(false);
+      setTimers((prev) => ({
+        ...prev,
+        [mode]: {
+          secondsLeft: remaining,
+          isUntouched: false,
+        },
+      }));
       return;
     }
 
     let startingSeconds = secondsLeft > 0 ? secondsLeft : fullDuration;
-    let isFreshSession = secondsLeft === fullDuration || secondsLeft === 0;
+    let isFreshSession = isUntouched || secondsLeft === 0 || secondsLeft === fullDuration;
 
     if (isEditingMinutes) {
       const trimmed = minuteDraft.trim();
@@ -244,13 +308,10 @@ export default function App() {
       if (trimmed !== '' && Number.isFinite(parsed)) {
         const clamped = clampDuration(parsed, 1, 120);
         startingSeconds = clamped * 60;
-        setSecondsLeft(startingSeconds);
         setDurations((prev) => ({...prev, focusMinutes: clamped}));
         isFreshSession = true;
       }
       setIsEditingMinutes(false);
-    } else if (secondsLeft === 0) {
-      setSecondsLeft(startingSeconds);
     }
 
     if (!hasRequestedNotificationRef.current) {
@@ -263,17 +324,28 @@ export default function App() {
     }
 
     endTimeRef.current = Date.now() + startingSeconds * 1000;
-    setIsUntouched(false);
+    setTimers((prev) => ({
+      ...prev,
+      [mode]: {
+        secondsLeft: startingSeconds,
+        isUntouched: false,
+      },
+    }));
     setIsRunning(true);
-  }, [fullDuration, isEditingMinutes, isRunning, minuteDraft, secondsLeft]);
+  }, [fullDuration, isEditingMinutes, isRunning, isUntouched, minuteDraft, mode, secondsLeft]);
 
   const handleReset = useCallback(() => {
     endTimeRef.current = null;
     setIsRunning(false);
-    setIsUntouched(true);
     setIsEditingMinutes(false);
-    setSecondsLeft(fullDuration);
-  }, [fullDuration]);
+    setTimers((prev) => ({
+      ...prev,
+      [mode]: {
+        secondsLeft: fullDuration,
+        isUntouched: true,
+      },
+    }));
+  }, [fullDuration, mode]);
 
   useEffect(() => {
     if (!isRunning) {
@@ -286,7 +358,6 @@ export default function App() {
       }
 
       const remaining = Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000));
-      setSecondsLeft(remaining);
 
       if (remaining <= 0) {
         endTimeRef.current = null;
@@ -298,13 +369,33 @@ export default function App() {
         if (mode === 'focus') {
           setTodaySessions(incrementTodayFocusSessions());
         }
+        const resetDuration = getModeDurationSeconds(mode);
+        setTimers((prev) => ({
+          ...prev,
+          [mode]: {
+            secondsLeft: resetDuration,
+            isUntouched: true,
+          },
+        }));
+      } else {
+        setTimers((prev) =>
+          prev[mode].secondsLeft === remaining
+            ? prev
+            : {
+                ...prev,
+                [mode]: {
+                  ...prev[mode],
+                  secondsLeft: remaining,
+                },
+              }
+        );
       }
     };
 
     tick();
     const intervalId = window.setInterval(tick, 200);
     return () => window.clearInterval(intervalId);
-  }, [isRunning, mode]);
+  }, [getModeDurationSeconds, isRunning, mode]);
 
   useEffect(() => {
     const syncDayCounter = () => {
@@ -628,7 +719,7 @@ export default function App() {
                   : 'bg-[#2E6F40] hover:bg-[#265C35] focus-visible:outline-[#2E6F40] dark:focus-visible:outline-[#6EE7B7]'
               }`}
             >
-              {isRunning ? 'Pause' : 'Start'}
+              {isRunning ? 'Pause' : !isUntouched && secondsLeft > 0 ? 'Resume' : 'Start'}
             </motion.button>
 
             <AnimatePresence mode="popLayout" initial={false}>
